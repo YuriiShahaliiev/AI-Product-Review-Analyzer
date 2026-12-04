@@ -8,7 +8,11 @@ class CoreSettings(BaseSettings):
     DEBUG: bool = False
 
 
-class Settings(CoreSettings):
+class DatabaseSettings(BaseSettings):
+    DATABASE_URL: str
+
+
+class Settings(CoreSettings, DatabaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

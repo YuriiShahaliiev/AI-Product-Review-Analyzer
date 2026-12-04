@@ -2,7 +2,6 @@
 line-length = 79
 extend-exclude = [
     "alembic/versions",
-    "migrations",
 ]
 force-exclude = true
 
