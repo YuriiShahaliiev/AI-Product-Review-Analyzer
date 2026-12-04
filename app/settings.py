@@ -15,7 +15,7 @@ class Settings(CoreSettings):
     )
 
 
-@lru_cache()
+@lru_cache
 def get_settings() -> Settings:
     return Settings()
 
