@@ -155,6 +155,7 @@ activemq-data/
 .venv
 env/
 venv/
+.ai_product_review/
 ENV/
 env.bak/
 venv.bak/
