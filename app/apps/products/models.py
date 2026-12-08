@@ -14,5 +14,6 @@ class Product(UpdatedAtMixin, Base):
     name: Mapped[str | None] = mapped_column(String(255))
     asins: Mapped[str | None] = mapped_column(String(100))
     brand: Mapped[str] = mapped_column(String(100))
+    category: Mapped[str] = mapped_column(String(100))
     categories: Mapped[str] = mapped_column(Text)
     manufacturer: Mapped[str] = mapped_column(String(100))
