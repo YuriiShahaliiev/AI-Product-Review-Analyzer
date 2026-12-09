@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,7 +14,15 @@ class DatabaseSettings(BaseSettings):
     TEST_DATABASE_URL: str | None = None
 
 
-class Settings(CoreSettings, DatabaseSettings):
+class LLMSettings(BaseSettings):
+    OPENAI_API_KEY: SecretStr | None = None
+    OPENAI_MODEL: str = "gpt-6-luna"
+    OPENAI_TIMEOUT: float = 30.0
+    OPENAI_MAX_RETRIES: int = 1
+    OPENAI_MAX_OUTPUT_TOKENS: int = 500
+
+
+class Settings(CoreSettings, DatabaseSettings, LLMSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
