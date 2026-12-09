@@ -4,11 +4,17 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr, ValidationError
+from sqlalchemy import create_engine, update
 
 from app.apps.llm.client import OpenAIClient
-from app.apps.llm.prompt_builder import REVIEW_ANALYSIS_PROMPT
+from app.apps.llm.prompt_builder import (
+    REVIEW_ANALYSIS_PROMPT,
+    SENTIMENT_ANALYSIS_PROMPT,
+)
 from app.apps.llm.schemas import ReviewAnalysisSchema, Sentiment
-from app.apps.llm.service import analyze_review
+from app.apps.llm.service import analyze_review, analyze_sentiment
+from app.apps.reviews.models import Review
+from app.apps.reviews.schemas import SentimentAnalysisResponse
 from app.main import app
 from app.settings import settings
 
@@ -122,9 +128,9 @@ def test_openai_client(monkeypatch):
             client.analyze(
                 instructions=REVIEW_ANALYSIS_PROMPT,
                 text="Great battery life.",
+                response_schema=ReviewAnalysisSchema,
             )
         )
-
         assert result == expected
 
         mock_parse.assert_awaited_once_with(
@@ -160,7 +166,233 @@ def test_analyze_review_service():
 
         mock_get_client.assert_called_once_with()
 
-        mock_client.analyze.assert_awaited_once_with(
-            instructions=REVIEW_ANALYSIS_PROMPT,
-            text="Title: Bad screen\nReview: The screen is terrible.",
+    mock_client.analyze.assert_awaited_once_with(
+        instructions=REVIEW_ANALYSIS_PROMPT,
+        text="Title: Bad screen\nReview: The screen is terrible.",
+        response_schema=ReviewAnalysisSchema,
+    )
+
+
+@pytest.mark.parametrize(
+    "sentiment",
+    ["positive", "neutral", "negative"],
+)
+def test_sentiment_analysis_schema(sentiment):
+    result = SentimentAnalysisResponse(sentiment=sentiment)
+
+    assert result.sentiment == sentiment
+
+
+def test_analyze_sentiment_service():
+    expected = SentimentAnalysisResponse(
+        sentiment="positive",
+    )
+
+    with patch("app.apps.llm.service.get_openai_client") as mock_get_client:
+        mock_client = mock_get_client.return_value
+        mock_client.analyze = AsyncMock(return_value=expected)
+
+        result = asyncio.run(
+            analyze_sentiment(
+                text="Great battery life.",
+                title="Great product",
+            )
         )
+
+        assert result == expected
+
+        mock_get_client.assert_called_once_with()
+
+        mock_client.analyze.assert_awaited_once_with(
+            instructions=SENTIMENT_ANALYSIS_PROMPT,
+            text="Title: Great product\nReview: Great battery life.",
+            response_schema=SentimentAnalysisResponse,
+        )
+
+
+@pytest.fixture
+def unanalyzed_review():
+    response = client.get("/reviews", params={"limit": 1})
+
+    assert response.status_code == 200
+    assert response.json()
+
+    review = response.json()[0]
+    review_id = review["id"]
+
+    engine = create_engine(settings.DATABASE_URL)
+
+    def reset_sentiment():
+        with engine.begin() as connection:
+            connection.execute(
+                update(Review)
+                .where(Review.id == review_id)
+                .values(
+                    sentiment=None,
+                    analyzed_at=None,
+                )
+            )
+
+    try:
+        reset_sentiment()
+        yield review
+    finally:
+        try:
+            reset_sentiment()
+        finally:
+            engine.dispose()
+
+
+def test_analyze_review_sentiment(unanalyzed_review):
+    review_id = unanalyzed_review["id"]
+
+    expected = SentimentAnalysisResponse(
+        sentiment="positive",
+    )
+
+    with patch(
+        "app.apps.reviews.service.analyze_sentiment",
+        new_callable=AsyncMock,
+        return_value=expected,
+    ) as mock_analyze:
+        response = client.post(f"/reviews/{review_id}/sentiment")
+
+        assert response.status_code == 200
+
+        result = response.json()
+
+        assert result["review_id"] == review_id
+        assert result["sentiment"] == "positive"
+        assert result["analyzed_at"] is not None
+
+        mock_analyze.assert_awaited_once_with(
+            text=unanalyzed_review["text"],
+            title=unanalyzed_review["title"],
+        )
+
+
+def test_sentiment_persistence(unanalyzed_review):
+    review_id = unanalyzed_review["id"]
+
+    expected = SentimentAnalysisResponse(
+        sentiment="negative",
+    )
+
+    with patch(
+        "app.apps.reviews.service.analyze_sentiment",
+        new_callable=AsyncMock,
+        return_value=expected,
+    ):
+        response = client.post(f"/reviews/{review_id}/sentiment")
+
+        assert response.status_code == 200
+
+        analysis = response.json()
+
+    response = client.get(f"/reviews/{review_id}")
+
+    assert response.status_code == 200
+
+    review = response.json()
+
+    assert review["sentiment"] == "negative"
+    assert review["analyzed_at"] == analysis["analyzed_at"]
+
+
+def test_cached_sentiment(unanalyzed_review):
+    review_id = unanalyzed_review["id"]
+
+    expected = SentimentAnalysisResponse(
+        sentiment="neutral",
+    )
+
+    with patch(
+        "app.apps.reviews.service.analyze_sentiment",
+        new_callable=AsyncMock,
+        return_value=expected,
+    ) as mock_analyze:
+        first_response = client.post(f"/reviews/{review_id}/sentiment")
+
+        second_response = client.post(f"/reviews/{review_id}/sentiment")
+
+        assert first_response.status_code == 200
+        assert second_response.status_code == 200
+
+        assert first_response.json()["sentiment"] == "neutral"
+        assert first_response.json() == second_response.json()
+
+        mock_analyze.assert_awaited_once()
+
+
+def test_analyze_review_not_found():
+    with patch(
+        "app.apps.reviews.service.analyze_sentiment",
+        new_callable=AsyncMock,
+    ) as mock_analyze:
+        response = client.post("/reviews/999999999/sentiment")
+
+        assert response.status_code == 404
+        assert response.json() == {
+            "detail": "Review not found",
+        }
+
+        mock_analyze.assert_not_awaited()
+
+
+def test_sentiment_filtering(unanalyzed_review):
+    review_id = unanalyzed_review["id"]
+
+    with patch(
+        "app.apps.reviews.service.analyze_sentiment",
+        new_callable=AsyncMock,
+    ) as mock_analyze:
+        mock_analyze.return_value = SentimentAnalysisResponse(
+            sentiment=Sentiment.POSITIVE,
+        )
+
+        response = client.post(f"/reviews/{review_id}/sentiment")
+
+    assert response.status_code == 200
+
+    response = client.get(
+        "/reviews",
+        params={"sentiment": "positive"},
+    )
+
+    assert response.status_code == 200
+
+    reviews = response.json()
+
+    assert any(review["id"] == review_id for review in reviews)
+    assert all(review["sentiment"] == "positive" for review in reviews)
+
+
+def test_batch_sentiment_analysis(unanalyzed_review):
+    with patch(
+        "app.apps.reviews.service.analyze_sentiment",
+        new_callable=AsyncMock,
+    ) as mock_analyze:
+        mock_analyze.return_value = SentimentAnalysisResponse(
+            sentiment=Sentiment.POSITIVE,
+        )
+
+        response = client.post(
+            "/reviews/sentiment/batch",
+            params={"limit": 1},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "processed": 1,
+        "positive": 1,
+        "neutral": 0,
+        "negative": 0,
+        "failed": 0,
+    }
+
+    mock_analyze.assert_awaited_once()
+
+    response = client.get(f"/reviews/{unanalyzed_review['id']}")
+
+    assert response.status_code == 200
+    assert response.json()["sentiment"] == "positive"

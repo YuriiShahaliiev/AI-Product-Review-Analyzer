@@ -4,6 +4,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Enum,
     ForeignKey,
     Integer,
     SmallInteger,
@@ -14,6 +15,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.apps.core.base_models import Base
+from app.apps.reviews.enums import Sentiment
 
 
 class Review(Base):
@@ -44,3 +46,16 @@ class Review(Base):
     username: Mapped[str | None] = mapped_column(String(100))
     num_helpful: Mapped[int | None] = mapped_column(Integer)
     do_recommend: Mapped[bool | None] = mapped_column(Boolean)
+    sentiment: Mapped[Sentiment | None] = mapped_column(
+        Enum(
+            Sentiment,
+            name="review_sentiment",
+            values_callable=lambda enum: [item.value for item in enum],
+        ),
+        nullable=True,
+    )
+
+    analyzed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )

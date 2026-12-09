@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -6,6 +8,7 @@ from app.apps.core.query_utils import (
     apply_pagination,
     apply_sorting,
 )
+from app.apps.reviews.enums import Sentiment
 from app.apps.reviews.models import Review
 from app.apps.reviews.schemas import (
     ProductReviewQuerySchema,
@@ -30,6 +33,9 @@ class ReviewRepository:
 
         if query.do_recommend is not None:
             conditions.append(Review.do_recommend == query.do_recommend)
+
+        if query.sentiment is not None:
+            conditions.append(Review.sentiment == query.sentiment)
 
         stmt = apply_filters(stmt, conditions)
 
@@ -68,4 +74,31 @@ class ReviewRepository:
         stmt = self._apply_query(stmt, query)
 
         result = await self.session.scalars(stmt)
+        return list(result.all())
+
+    async def update_sentiment(
+        self,
+        review: Review,
+        sentiment: Sentiment,
+    ) -> Review:
+        review.sentiment = sentiment
+        review.analyzed_at = datetime.now(UTC)
+
+        await self.session.flush()
+
+        return review
+
+    async def get_unanalyzed_reviews(
+        self,
+        limit: int,
+    ) -> list[Review]:
+        stmt = (
+            select(Review)
+            .where(Review.sentiment.is_(None))
+            .order_by(Review.id.asc())
+            .limit(limit)
+        )
+
+        result = await self.session.scalars(stmt)
+
         return list(result.all())
