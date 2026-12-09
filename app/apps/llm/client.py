@@ -1,8 +1,8 @@
 from functools import lru_cache
 
 from openai import AsyncOpenAI
+from pydantic import BaseModel
 
-from app.apps.llm.schemas import ReviewAnalysisSchema
 from app.settings import settings
 
 
@@ -17,16 +17,17 @@ class OpenAIClient:
             max_retries=settings.OPENAI_MAX_RETRIES,
         )
 
-    async def analyze(
+    async def analyze[T: BaseModel](
         self,
         instructions: str,
         text: str,
-    ) -> ReviewAnalysisSchema:
+        response_schema: type[T],
+    ) -> T:
         response = await self.client.responses.parse(
             model=settings.OPENAI_MODEL,
             instructions=instructions,
             input=text,
-            text_format=ReviewAnalysisSchema,
+            text_format=response_schema,
             max_output_tokens=settings.OPENAI_MAX_OUTPUT_TOKENS,
             store=False,
         )
