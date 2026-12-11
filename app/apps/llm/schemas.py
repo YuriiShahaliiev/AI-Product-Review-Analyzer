@@ -14,3 +14,9 @@ class ReviewAnalysisSchema(BaseModel):
     pros: list[str] = Field(description="Product advantages")
     cons: list[str] = Field(description="Product disadvantages")
     summary: str = Field(description="Short review summary")
+
+
+class ProductSummarySchema(BaseModel):
+    pros: list[str]
+    cons: list[str]
+    summary: str
