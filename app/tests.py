@@ -11,7 +11,11 @@ from app.apps.llm.prompt_builder import (
     REVIEW_ANALYSIS_PROMPT,
     SENTIMENT_ANALYSIS_PROMPT,
 )
-from app.apps.llm.schemas import ReviewAnalysisSchema, Sentiment
+from app.apps.llm.schemas import (
+    ProductSummarySchema,
+    ReviewAnalysisSchema,
+    Sentiment,
+)
 from app.apps.llm.service import analyze_review, analyze_sentiment
 from app.apps.reviews.models import Review
 from app.apps.reviews.schemas import SentimentAnalysisResponse
@@ -396,3 +400,94 @@ def test_batch_sentiment_analysis(unanalyzed_review):
 
     assert response.status_code == 200
     assert response.json()["sentiment"] == "positive"
+
+
+def test_get_product_insights():
+    response = client.get("/products", params={"brand": "Sony"})
+
+    assert response.status_code == 200
+
+    product_id = response.json()[0]["id"]
+
+    with patch(
+        "app.apps.products.service.generate_product_summary",
+        new_callable=AsyncMock,
+    ) as mock_summary:
+        response = client.get(f"/products/{product_id}/insights")
+
+    assert response.status_code == 200
+
+    result = response.json()
+
+    assert result["product_id"] == product_id
+    assert result["total_reviews"] == 2
+    assert result["average_rating"] == 3.5
+    assert result["summary"] is None
+
+    assert result["analyzed_reviews"] == sum(result["sentiment"].values())
+
+    mock_summary.assert_not_awaited()
+
+
+def test_product_insights_not_found():
+    response = client.get("/products/999999999/insights")
+
+    assert response.status_code == 404
+    assert response.json() == {
+        "detail": "Product not found",
+    }
+
+
+def test_generate_product_summary(unanalyzed_review):
+    review_id = unanalyzed_review["id"]
+    product_id = unanalyzed_review["product_id"]
+
+    with patch(
+        "app.apps.reviews.service.analyze_sentiment",
+        new_callable=AsyncMock,
+        return_value=SentimentAnalysisResponse(
+            sentiment="positive",
+        ),
+    ):
+        response = client.post(f"/reviews/{review_id}/sentiment")
+
+    assert response.status_code == 200
+
+    expected = ProductSummarySchema(
+        pros=["Good sound quality"],
+        cons=["Limited battery life"],
+        summary="Customers appreciate the sound quality.",
+    )
+
+    with patch(
+        "app.apps.products.service.generate_product_summary",
+        new_callable=AsyncMock,
+        return_value=expected,
+    ) as mock_summary:
+        response = client.post(f"/products/{product_id}/insights/summary")
+
+    assert response.status_code == 200
+
+    result = response.json()
+
+    assert result["product_id"] == product_id
+    assert result["analyzed_reviews"] >= 1
+    assert result["sentiment"]["positive"] >= 1
+    assert result["summary"] == expected.model_dump()
+
+    mock_summary.assert_awaited_once()
+
+
+def test_product_summary_not_found():
+    with patch(
+        "app.apps.products.service.generate_product_summary",
+        new_callable=AsyncMock,
+    ) as mock_summary:
+        response = client.post("/products/999999999/insights/summary")
+
+    assert response.status_code == 404
+    assert response.json() == {
+        "detail": "Product not found",
+    }
+
+    mock_summary.assert_not_awaited()

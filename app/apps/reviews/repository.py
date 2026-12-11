@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.apps.core.query_utils import (
@@ -96,6 +96,49 @@ class ReviewRepository:
             select(Review)
             .where(Review.sentiment.is_(None))
             .order_by(Review.id.asc())
+            .limit(limit)
+        )
+
+        result = await self.session.scalars(stmt)
+
+        return list(result.all())
+
+    async def get_review_statistics(
+        self,
+        product_id: int,
+    ) -> dict:
+        stmt = select(
+            func.count(Review.id).label("total_reviews"),
+            func.count(Review.sentiment).label("analyzed_reviews"),
+            func.avg(Review.rating).label("average_rating"),
+            func.count(Review.id)
+            .filter(Review.sentiment == Sentiment.POSITIVE)
+            .label("positive"),
+            func.count(Review.id)
+            .filter(Review.sentiment == Sentiment.NEUTRAL)
+            .label("neutral"),
+            func.count(Review.id)
+            .filter(Review.sentiment == Sentiment.NEGATIVE)
+            .label("negative"),
+        ).where(Review.product_id == product_id)
+
+        result = await self.session.execute(stmt)
+
+        return dict(result.mappings().one())
+
+    async def get_reviews_by_sentiment(
+        self,
+        product_id: int,
+        sentiment: Sentiment,
+        limit: int = 20,
+    ) -> list[Review]:
+        stmt = (
+            select(Review)
+            .where(
+                Review.product_id == product_id,
+                Review.sentiment == sentiment,
+            )
+            .order_by(func.random())
             .limit(limit)
         )
 
