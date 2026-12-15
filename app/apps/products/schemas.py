@@ -49,4 +49,4 @@ class ProductInsightsSchema(BaseModel):
     analyzed_reviews: int
     average_rating: float | None
     sentiment: SentimentStatisticsSchema
-    summary: ProductSummarySchema | None = None
+    analysis: ProductSummarySchema | None = None

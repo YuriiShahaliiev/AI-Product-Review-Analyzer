@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -6,6 +8,7 @@ from app.apps.core.query_utils import (
     apply_pagination,
     apply_sorting,
 )
+from app.apps.llm.schemas import ProductSummarySchema
 from app.apps.products.models import Product
 from app.apps.products.schemas import ProductQuerySchema
 
@@ -46,3 +49,17 @@ class ProductRepository:
 
     async def get_by_id(self, product_id: int) -> Product | None:
         return await self.session.get(Product, product_id)
+
+    async def update_analysis_summary(
+        self,
+        product: Product,
+        summary: ProductSummarySchema,
+        analyzed_reviews_count: int,
+    ) -> Product:
+        product.analysis_summary = summary.model_dump(mode="json")
+        product.analyzed_at = datetime.now(UTC)
+        product.analyzed_reviews_count = analyzed_reviews_count
+
+        await self.session.flush()
+
+        return product
