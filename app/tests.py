@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr, ValidationError
-from sqlalchemy import create_engine, update
+from sqlalchemy import create_engine, select, update
 
 from app.apps.llm.client import OpenAIClient
 from app.apps.llm.prompt_builder import (
@@ -17,6 +17,7 @@ from app.apps.llm.schemas import (
     Sentiment,
 )
 from app.apps.llm.service import analyze_review, analyze_sentiment
+from app.apps.products.models import Product
 from app.apps.reviews.models import Review
 from app.apps.reviews.schemas import SentimentAnalysisResponse
 from app.main import app
@@ -247,6 +248,34 @@ def unanalyzed_review():
             engine.dispose()
 
 
+@pytest.fixture
+def unanalyzed_product(unanalyzed_review):
+    product_id = unanalyzed_review["product_id"]
+
+    engine = create_engine(settings.DATABASE_URL)
+
+    def reset_analysis():
+        with engine.begin() as connection:
+            connection.execute(
+                update(Product)
+                .where(Product.id == product_id)
+                .values(
+                    analysis_summary=None,
+                    analyzed_at=None,
+                    analyzed_reviews_count=None,
+                )
+            )
+
+    try:
+        reset_analysis()
+        yield unanalyzed_review
+    finally:
+        try:
+            reset_analysis()
+        finally:
+            engine.dispose()
+
+
 def test_analyze_review_sentiment(unanalyzed_review):
     review_id = unanalyzed_review["id"]
 
@@ -422,7 +451,7 @@ def test_get_product_insights():
     assert result["product_id"] == product_id
     assert result["total_reviews"] == 2
     assert result["average_rating"] == 3.5
-    assert result["summary"] is None
+    assert result["analysis"] is None
 
     assert result["analyzed_reviews"] == sum(result["sentiment"].values())
 
@@ -438,9 +467,9 @@ def test_product_insights_not_found():
     }
 
 
-def test_generate_product_summary(unanalyzed_review):
-    review_id = unanalyzed_review["id"]
-    product_id = unanalyzed_review["product_id"]
+def test_generate_product_summary(unanalyzed_product):
+    review_id = unanalyzed_product["id"]
+    product_id = unanalyzed_product["product_id"]
 
     with patch(
         "app.apps.reviews.service.analyze_sentiment",
@@ -473,7 +502,7 @@ def test_generate_product_summary(unanalyzed_review):
     assert result["product_id"] == product_id
     assert result["analyzed_reviews"] >= 1
     assert result["sentiment"]["positive"] >= 1
-    assert result["summary"] == expected.model_dump()
+    assert result["analysis"] == expected.model_dump()
 
     mock_summary.assert_awaited_once()
 
@@ -491,3 +520,219 @@ def test_product_summary_not_found():
     }
 
     mock_summary.assert_not_awaited()
+
+
+def test_product_summary_persistence(unanalyzed_product):
+    review_id = unanalyzed_product["id"]
+    product_id = unanalyzed_product["product_id"]
+
+    with patch(
+        "app.apps.reviews.service.analyze_sentiment",
+        new_callable=AsyncMock,
+        return_value=SentimentAnalysisResponse(
+            sentiment="positive",
+        ),
+    ):
+        response = client.post(f"/reviews/{review_id}/sentiment")
+
+    assert response.status_code == 200
+
+    expected = ProductSummarySchema(
+        pros=["Good sound quality"],
+        cons=["Limited battery life"],
+        summary="Good headphones with limited battery life.",
+    )
+
+    with patch(
+        "app.apps.products.service.generate_product_summary",
+        new_callable=AsyncMock,
+        return_value=expected,
+    ):
+        response = client.post(f"/products/{product_id}/insights/summary")
+
+    assert response.status_code == 200
+
+    engine = create_engine(settings.DATABASE_URL)
+
+    try:
+        with engine.connect() as connection:
+            result = connection.execute(
+                select(
+                    Product.analysis_summary,
+                    Product.analyzed_at,
+                    Product.analyzed_reviews_count,
+                ).where(Product.id == product_id)
+            ).one()
+
+        assert result.analysis_summary == expected.model_dump()
+        assert result.analyzed_at is not None
+        assert (
+            result.analyzed_reviews_count
+            == response.json()["analyzed_reviews"]
+        )
+    finally:
+        engine.dispose()
+
+
+def test_product_summary_reuse(unanalyzed_product):
+    review_id = unanalyzed_product["id"]
+    product_id = unanalyzed_product["product_id"]
+
+    with patch(
+        "app.apps.reviews.service.analyze_sentiment",
+        new_callable=AsyncMock,
+        return_value=SentimentAnalysisResponse(
+            sentiment="positive",
+        ),
+    ):
+        response = client.post(f"/reviews/{review_id}/sentiment")
+
+    assert response.status_code == 200
+
+    expected = ProductSummarySchema(
+        pros=["Good sound quality"],
+        cons=[],
+        summary="Customers appreciate the sound quality.",
+    )
+
+    with patch(
+        "app.apps.products.service.generate_product_summary",
+        new_callable=AsyncMock,
+        return_value=expected,
+    ) as mock_summary:
+        first_response = client.post(
+            f"/products/{product_id}/insights/summary"
+        )
+
+        second_response = client.post(
+            f"/products/{product_id}/insights/summary"
+        )
+
+        assert first_response.status_code == 200
+        assert second_response.status_code == 200
+
+        assert first_response.json()["analysis"] == expected.model_dump()
+        assert first_response.json() == second_response.json()
+
+        mock_summary.assert_awaited_once()
+
+
+def test_product_summary_invalidation(unanalyzed_product):
+    review_id = unanalyzed_product["id"]
+    product_id = unanalyzed_product["product_id"]
+
+    engine = create_engine(settings.DATABASE_URL)
+
+    try:
+        with engine.begin() as connection:
+            second_review = connection.execute(
+                select(
+                    Review.id,
+                    Review.sentiment,
+                    Review.analyzed_at,
+                )
+                .where(
+                    Review.product_id == product_id,
+                    Review.id != review_id,
+                )
+                .limit(1)
+            ).one()
+
+            second_review_id = second_review.id
+
+            connection.execute(
+                update(Review)
+                .where(Review.id == second_review_id)
+                .values(
+                    sentiment=None,
+                    analyzed_at=None,
+                )
+            )
+
+        first_summary = ProductSummarySchema(
+            pros=["Good sound quality"],
+            cons=[],
+            summary="Positive customer feedback.",
+        )
+
+        second_summary = ProductSummarySchema(
+            pros=["Good sound quality"],
+            cons=["Limited battery life"],
+            summary="Mixed customer feedback.",
+        )
+
+        with (
+            patch(
+                "app.apps.reviews.service.analyze_sentiment",
+                new_callable=AsyncMock,
+                side_effect=[
+                    SentimentAnalysisResponse(sentiment="positive"),
+                    SentimentAnalysisResponse(sentiment="negative"),
+                ],
+            ),
+            patch(
+                "app.apps.products.service.generate_product_summary",
+                new_callable=AsyncMock,
+                side_effect=[first_summary, second_summary],
+            ) as mock_summary,
+        ):
+            response = client.post(f"/reviews/{review_id}/sentiment")
+            assert response.status_code == 200
+
+            first_response = client.post(
+                f"/products/{product_id}/insights/summary"
+            )
+
+            assert first_response.status_code == 200
+            assert (
+                first_response.json()["analysis"] == first_summary.model_dump()
+            )
+
+            response = client.post(f"/reviews/{second_review_id}/sentiment")
+            assert response.status_code == 200
+
+            second_response = client.post(
+                f"/products/{product_id}/insights/summary"
+            )
+
+            assert second_response.status_code == 200
+            assert (
+                second_response.json()["analysis"]
+                == second_summary.model_dump()
+            )
+
+            assert (
+                second_response.json()["analyzed_reviews"]
+                == first_response.json()["analyzed_reviews"] + 1
+            )
+
+            assert mock_summary.await_count == 2
+
+        with engine.connect() as connection:
+            result = connection.execute(
+                select(
+                    Product.analysis_summary,
+                    Product.analyzed_reviews_count,
+                ).where(Product.id == product_id)
+            ).one()
+
+        assert result.analysis_summary == second_summary.model_dump()
+        assert (
+            result.analyzed_reviews_count
+            == second_response.json()["analyzed_reviews"]
+        )
+
+    finally:
+        try:
+            if "second_review" in locals():
+                with engine.begin() as connection:
+                    connection.execute(
+                        update(Review)
+                        .where(Review.id == second_review.id)
+                        .values(
+                            sentiment=second_review.sentiment,
+                            analyzed_at=second_review.analyzed_at,
+                        )
+                    )
+        finally:
+            engine.dispose()
