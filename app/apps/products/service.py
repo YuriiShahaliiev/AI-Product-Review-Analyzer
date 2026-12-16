@@ -60,40 +60,36 @@ class ProductService:
 
         analysis = None
 
-        if include_summary and statistics["analyzed_reviews"] > 0:
-            if (
-                product.analysis_summary is not None
-                and product.analyzed_reviews_count
-                == statistics["analyzed_reviews"]
-            ):
-                analysis = ProductSummarySchema.model_validate(
-                    product.analysis_summary
-                )
-            else:
-                sampled_reviews = await self._prepare_sampled_reviews(
-                    product_id
+        if (
+            product.analysis_summary is not None
+            and product.analyzed_reviews_count
+            == statistics["analyzed_reviews"]
+        ):
+            analysis = ProductSummarySchema.model_validate(
+                product.analysis_summary
+            )
+
+        elif include_summary and statistics["analyzed_reviews"] > 0:
+            sampled_reviews = await self._prepare_sampled_reviews(product_id)
+
+            if sampled_reviews:
+                analysis = await generate_product_summary(
+                    product_name=product.name,
+                    statistics=statistics,
+                    reviews=sampled_reviews,
                 )
 
-                if sampled_reviews:
-                    analysis = await generate_product_summary(
-                        product_name=product.name,
-                        statistics=statistics,
-                        reviews=sampled_reviews,
+                try:
+                    await self.product_repository.update_analysis_summary(
+                        product=product,
+                        summary=analysis,
+                        analyzed_reviews_count=statistics["analyzed_reviews"],
                     )
 
-                    try:
-                        await self.product_repository.update_analysis_summary(
-                            product=product,
-                            summary=analysis,
-                            analyzed_reviews_count=statistics[
-                                "analyzed_reviews"
-                            ],
-                        )
-
-                        await self.session.commit()
-                    except Exception:
-                        await self.session.rollback()
-                        raise
+                    await self.session.commit()
+                except Exception:
+                    await self.session.rollback()
+                    raise
 
         return ProductInsightsSchema(
             product_id=product_id,
