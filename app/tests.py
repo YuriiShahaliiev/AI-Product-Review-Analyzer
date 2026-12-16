@@ -608,11 +608,15 @@ def test_product_summary_reuse(unanalyzed_product):
             f"/products/{product_id}/insights/summary"
         )
 
+        get_response = client.get(f"/products/{product_id}/insights")
+
         assert first_response.status_code == 200
         assert second_response.status_code == 200
+        assert get_response.status_code == 200
 
         assert first_response.json()["analysis"] == expected.model_dump()
         assert first_response.json() == second_response.json()
+        assert first_response.json() == get_response.json()
 
         mock_summary.assert_awaited_once()
 
